@@ -16,9 +16,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import libv2ray.CoreCallbackHandler
+import libv2ray.CoreController
 import libv2ray.Libv2ray
-import libv2ray.V2RayPoint
-import libv2ray.V2RayVPNServiceSupportsSet
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
@@ -26,13 +26,21 @@ import java.net.URL
 
 class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
-    private var v2rayPoint: V2RayPoint? = null
+    private var coreController: CoreController? = null
     private var configJson: String = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Seq.setContext(applicationContext)
+        Libv2ray.initCoreEnv(filesDir.absolutePath, "")
         configJson = assets.open("config.json").bufferedReader().use { it.readText() }
+
+        coreController = Libv2ray.newCoreController(object : CoreCallbackHandler {
+            override fun startup(): Long = 0
+            override fun shutdown(): Long = 0
+            override fun onEmitStatus(l: Long, s: String?): Long = 0
+        })
+
         webView = WebView(this).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
@@ -41,6 +49,7 @@ class MainActivity : AppCompatActivity() {
             webChromeClient = WebChromeClient()
         }
         setContentView(webView)
+
         startXray()
         setupWebViewProxy()
         webView.loadUrl("https://m.youtube.com")
@@ -50,18 +59,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun startXray() {
         try {
-            v2rayPoint?.stopLoop()
-            v2rayPoint = Libv2ray.newV2RayPoint(object : V2RayVPNServiceSupportsSet {
-                override fun onEmitStatus(l: Long, s: String?): Long = 0
-                override fun prepare(): Long = 0
-                override fun protect(l: Long): Boolean = true
-                override fun setup(s: String?): Long = 0
-                override fun shutdown(): Long = 0
-            }, false)
-            v2rayPoint?.configureFileContent = configJson
-            v2rayPoint?.domainName = "yunesvps.online:443"
-            v2rayPoint?.runLoop(false)
-        } catch (e: Exception) { e.printStackTrace() }
+            coreController?.stopLoop()
+            coreController?.startLoop(configJson, 0)
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
     }
 
     private fun setupWebViewProxy() {
@@ -75,22 +77,35 @@ class MainActivity : AppCompatActivity() {
         val cm = getSystemService(ConnectivityManager::class.java)
         cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                lifecycleScope.launch(Dispatchers.IO) { delay(1000); startXray() }
+                lifecycleScope.launch(Dispatchers.IO) {
+                    delay(1000)
+                    startXray()
+                }
             }
         })
     }
 
     private fun startWatchdog() {
         lifecycleScope.launch(Dispatchers.IO) {
-            while (isActive) { delay(25_000); if (!isTunnelAlive()) startXray() }
+            while (isActive) {
+                delay(25_000)
+                if (!isTunnelAlive()) startXray()
+            }
         }
     }
 
     private fun isTunnelAlive(): Boolean = try {
         val conn = URL("https://www.google.com/generate_204")
             .openConnection(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", 10809))) as HttpURLConnection
-        conn.connectTimeout = 4000; conn.readTimeout = 4000; conn.responseCode == 204
-    } catch (e: Exception) { false }
+        conn.connectTimeout = 4000
+        conn.readTimeout = 4000
+        conn.responseCode == 204
+    } catch (e: Exception) {
+        false
+    }
 
-    override fun onDestroy() { v2rayPoint?.stopLoop(); super.onDestroy() }
+    override fun onDestroy() {
+        try { coreController?.stopLoop() } catch (_: Exception) {}
+        super.onDestroy()
+    }
 }
